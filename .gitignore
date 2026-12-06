@@ -1,0 +1,7 @@
+build/
+dist/
+.venv*/
+*.dSYM
+.DS_Store
+*/vendor/whisper-cli
+*/vendor/whisper-cli.version
