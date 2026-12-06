@@ -47,8 +47,8 @@ Needs Xcode Command Line Tools (`xcode-select --install`) and Python 3 — no Xc
 ```sh
 git clone https://github.com/dstudiolabs/ds-printscreen.git
 cd ds-printscreen
-bin/build.sh screenshot                # → build/screenshot/DS PrintScreen.app (this Mac’s architecture)
-bin/build.sh screenshot --universal    # arm64 + x86_64
+bin/build.sh screenshot               # → build/screenshot/DS PrintScreen.app
+bin/build.sh screenshot --universal   # arm64 + x86_64
 ```
 
 Without a signing certificate the app is signed ad-hoc (`SIGN_ID=-`); set `SIGN_ID="Developer ID Application: …"` to use yours.
