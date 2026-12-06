@@ -67,6 +67,13 @@ cat <<PL
  <key>NSHumanReadableCopyright</key><string>© $(date +%Y) DStudio · dstudio.com.ua</string>
 PL
 [ "${MENU_BAR:-0}" = 1 ] && echo ' <key>LSUIElement</key><true/>'
+# откуда узнавать о новой версии — по очереди: GitHub releases/latest (не зависит от нашего сайта), затем FEED (сайт)
+if [ -n "${REPO:-}" ] || [ -n "${FEED:-}" ]; then
+  echo ' <key>DSUpdateFeeds</key><array>'
+  [ -n "${REPO:-}" ] && echo "  <string>https://github.com/dstudiolabs/$REPO/releases/latest/download/latest.json</string>"
+  [ -n "${FEED:-}" ] && echo "  <string>$FEED</string>"
+  echo ' </array>'
+fi
 # название в Finder и описания разрешений — из словарей (InfoPlist.strings на каждом языке, см. tools/strings.py)
 echo ' <key>LSHasLocalizedDisplayName</key><true/>'
 echo '</dict></plist>'

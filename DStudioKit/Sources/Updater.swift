@@ -1,4 +1,6 @@
-// Обновления: раз в сутки (если включено) и по кнопке читаем latest.json по адресу-константе программы.
+// Обновления: раз в сутки (если включено) и по кнопке читаем latest.json по адресам программы — по очереди:
+// основной (GitHub releases/latest/download/latest.json), затем запасной (сайт). Не ответил один — спрашиваем следующий,
+// так программа узнаёт о новой версии, даже если сайт DStudio недоступен (или наоборот).
 // Новее текущей — окно «Есть новая версия» с кнопкой «Скачать» (открывает .dmg в браузере) и «Пропустить эту версию».
 //
 // Формат latest.json (его же пишет bin/release.sh):
@@ -44,7 +46,11 @@ func compareVersions(_ a: String, _ b: String) -> Int {
 @MainActor
 final class Updater: ObservableObject {
     enum Status: Equatable { case idle, checking, upToDate(Date), available(UpdateInfo), failed(String) }
-    let feed: String
+    /// адреса latest.json по порядку (основной, запасные)
+    let feeds: [String]
+    var feed: String { feeds.first ?? "" }
+    /// с какого адреса пришёл последний ответ
+    @Published var usedFeed: String? = nil
     let current: String
     let defaults: UserDefaults
     @Published var status: Status = .idle
@@ -52,8 +58,8 @@ final class Updater: ObservableObject {
 
     @Published var autoCheck: Bool { didSet { defaults.set(autoCheck, forKey: "kit.update.auto") } }
 
-    init(feed: String, current: String, defaults: UserDefaults) {
-        self.feed = feed; self.current = current; self.defaults = defaults
+    init(feeds: [String], current: String, defaults: UserDefaults) {
+        self.feeds = feeds; self.current = current; self.defaults = defaults
         autoCheck = defaults.object(forKey: "kit.update.auto") as? Bool ?? true
         if let t = defaults.object(forKey: "kit.update.last") as? Double { status = .upToDate(Date(timeIntervalSince1970: t)) }
     }
@@ -68,25 +74,42 @@ final class Updater: ObservableObject {
 
     func check(manual: Bool) {
         if status == .checking { return }
-        guard let url = URL(string: feed) else { status = .failed(L("upd.err.nofeed")); return }
+        let urls = feeds.compactMap(URL.init(string:))
+        guard !urls.isEmpty else { status = .failed(L("upd.err.nofeed")); return }
         status = .checking
+        Task { @MainActor in
+            var firstError: String? = nil
+            for url in urls {
+                switch await fetch(url) {
+                case .success(let info):
+                    usedFeed = url.absoluteString
+                    defaults.set(Date().timeIntervalSince1970, forKey: "kit.update.last")
+                    handle(info, manual: manual)
+                    return
+                case .failure(let msg):
+                    if firstError == nil { firstError = msg }
+                }
+            }
+            usedFeed = nil
+            status = .failed(firstError ?? L("upd.err.nofeed"))
+        }
+    }
+
+    private enum FetchResult { case success(UpdateInfo), failure(String) }
+
+    /// один адрес: ответ → UpdateInfo или понятная ошибка
+    private func fetch(_ url: URL) async -> FetchResult {
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
         req.setValue("DStudioKit/\(current)", forHTTPHeaderField: "User-Agent")
-        Task { @MainActor in
-            do {
-                let (data, resp) = try await URLSession.shared.data(for: req)
-                if let h = resp as? HTTPURLResponse, !(200..<300).contains(h.statusCode) {
-                    status = .failed(h.statusCode == 404 ? L("upd.err.404") : L("upd.err.http", "\(h.statusCode)"))
-                    return
-                }
-                guard let info = try? JSONDecoder().decode(UpdateInfo.self, from: data) else {
-                    status = .failed(L("upd.err.parse")); return
-                }
-                defaults.set(Date().timeIntervalSince1970, forKey: "kit.update.last")
-                handle(info, manual: manual)
-            } catch {
-                status = .failed(humanNetworkError(error as NSError))
+        do {
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            if let h = resp as? HTTPURLResponse, !(200..<300).contains(h.statusCode) {
+                return .failure(h.statusCode == 404 ? L("upd.err.404") : L("upd.err.http", "\(h.statusCode)"))
             }
+            guard let info = try? JSONDecoder().decode(UpdateInfo.self, from: data) else { return .failure(L("upd.err.parse")) }
+            return .success(info)
+        } catch {
+            return .failure(humanNetworkError(error as NSError))
         }
     }
 
@@ -103,6 +126,13 @@ final class Updater: ObservableObject {
     func skip(_ v: String) { defaults.set(v, forKey: "kit.update.skip") }
 
     func stateSummary() -> [String: Any] {
+        var d = baseSummary()
+        d["feeds"] = feeds
+        if let u = usedFeed { d["usedFeed"] = u }
+        return d
+    }
+
+    private func baseSummary() -> [String: Any] {
         switch status {
         case .idle: return ["state": "idle", "feed": feed]
         case .checking: return ["state": "checking", "feed": feed]

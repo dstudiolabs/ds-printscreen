@@ -32,8 +32,11 @@ struct KitConfig {
     var features: [(String, String)] = []
     var permissions: [Permission] = []
     var components: [ComponentSpec] = []
-    /// адрес latest.json (константа программы); переопределяется DSKIT_UPDATE_URL для проверки
+    /// адрес latest.json (константа программы); переопределяется DSKIT_UPDATE_URL для проверки.
+    /// Если в Info.plist есть DSUpdateFeeds (его пишет bin/build.sh: GitHub releases/latest, затем сайт) — берётся он.
     var updateFeed: String
+    /// запасные адреса latest.json: спрашиваются по очереди, если основной не ответил
+    var updateMirrors: [String] = []
     /// свои настройки программы — сверху раздела «Основное»
     var generalPane: (() -> AnyView)? = nil
     /// дополнительные разделы (после «Основное»)
@@ -104,8 +107,16 @@ final class Kit: ObservableObject {
         lang = LangCenter(defaults: defaults)
         permissions = PermissionCenter(c.permissions)
         components = ComponentManager(specs: c.components, root: supportDir.appendingPathComponent("Components"))
-        let feed = env["DSKIT_UPDATE_URL"] ?? c.updateFeed
-        updater = Updater(feed: feed, current: version, defaults: defaults)
+        // DSKIT_UPDATE_URL — один адрес или несколько через запятую (проверка запасного пути)
+        let feeds: [String]
+        if let e = env["DSKIT_UPDATE_URL"], !e.isEmpty {
+            feeds = e.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        } else if let p = info["DSUpdateFeeds"] as? [String], !p.isEmpty {
+            feeds = p
+        } else {
+            feeds = [c.updateFeed] + c.updateMirrors
+        }
+        updater = Updater(feeds: feeds, current: version, defaults: defaults)
     }
 
     /// Запустить основу. Вызывать из applicationDidFinishLaunching.
@@ -116,7 +127,9 @@ final class Kit: ObservableObject {
         NotificationCenter.default.addObserver(forName: .kitLanguageChanged, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { k.retitleWindows() }
         }
-        k.hooks.install(k)
+        // тестовые хуки слушаем ТОЛЬКО в режиме проверки: в выпущенной программе чужой процесс не должен
+        // уметь её удалить, переключить или записать файл через DistributedNotification
+        if k.isTest { k.hooks.install(k) }
         if !k.onboarded { k.showOnboarding() }
         if !k.isTest { k.updater.autoCheckIfDue() }
         k.updater.onAvailable = { [weak k] info in k?.showUpdate(info) }
