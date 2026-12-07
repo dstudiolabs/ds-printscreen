@@ -9,15 +9,15 @@
 
 **Download for macOS:** [DS-PrintScreen.dmg](https://github.com/dstudiolabs/ds-printscreen/releases/latest/download/DS-PrintScreen.dmg) · **for Windows:** [DS-PrintScreen-Setup.exe](https://github.com/dstudiolabs/ds-printscreen/releases/latest/download/DS-PrintScreen-Setup.exe) · [all files](https://github.com/dstudiolabs/ds-printscreen/releases)
 
-<p align="center"><img src="docs/demo.gif" width="720" alt="DS PrintScreen in action — animation from dstudio.com.ua/soft"></p>
+<p align="center"><img src="docs/demo.gif" width="96%" alt="DS PrintScreen in action — animation from dstudio.com.ua/soft"></p>
 
 <p align="center">
   <img src="docs/en-12-panel.png" width="46.9%" alt="DS PrintScreen — menu bar panel" title="DS PrintScreen — menu bar panel">
   <img src="docs/en-05-settings-general.png" width="49.1%" alt="DS PrintScreen — settings: general" title="DS PrintScreen — settings: general">
 </p>
 <p align="center">
-  <img src="docs/en-01-onboarding-welcome.png" width="44.3%" alt="DS PrintScreen — first-run setup: welcome" title="DS PrintScreen — first-run setup: welcome">
-  <img src="docs/en-02-onboarding-perms.png" width="44.3%" alt="DS PrintScreen — first-run setup: permissions" title="DS PrintScreen — first-run setup: permissions">
+  <img src="docs/en-01-onboarding-welcome.png" width="37.6%" alt="DS PrintScreen — first-run setup: welcome" title="DS PrintScreen — first-run setup: welcome">
+  <img src="docs/en-02-onboarding-perms.png" width="37.6%" alt="DS PrintScreen — first-run setup: permissions" title="DS PrintScreen — first-run setup: permissions">
 </p>
 
 Press ⇧⌘9, select what you need and draw an arrow, box or caption right on the screenshot. Done — the image is already on your clipboard, and you can drag the thumbnail into Telegram, email or Finder.
