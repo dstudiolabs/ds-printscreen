@@ -1,0 +1,74 @@
+// MARK: проверка без экрана (хук `fullpage <папка> [id окна Chrome в AppleScript]`, только в тестовой сборке)
+
+@MainActor
+func fullPageDemo(_ dir: String, winID: String?) async {
+    try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    let d = URL(fileURLWithPath: dir)
+    func savePNG(_ rep: NSBitmapImageRep?, _ name: String) { try? rep?.representation(using: .png, properties: [:])?.write(to: d.appendingPathComponent(name)) }
+    func saveView(_ v: NSView, _ name: String) {
+        guard let r = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return }
+        v.cacheDisplay(in: v.bounds, to: r); savePNG(r, name)
+    }
+    var log: [String] = []
+    defer { try? log.joined(separator: "\n").write(to: d.appendingPathComponent("log.txt"), atomically: true, encoding: .utf8) }
+    let b = Browser.chromium("com.google.Chrome")
+    var frame: CGRect?
+    if let id = winID {
+        let src = """
+        tell application id "com.google.Chrome"
+          repeat with w in windows
+            if (id of w as string) is "\(id)" then
+              set b to bounds of w
+              return ((item 1 of b) as string) & "," & (item 2 of b) & "," & (item 3 of b) & "," & (item 4 of b)
+            end if
+          end repeat
+        end tell
+        return ""
+        """
+        if case .success(let s) = await BrowserScript.run(src) {
+            let n = s.split(separator: ",").compactMap { Double($0) }
+            if n.count == 4 { frame = CGRect(x: n[0], y: n[1], width: n[2] - n[0], height: n[3] - n[1]) }
+        }
+    }
+    let all = pickableWindows().filter { $0.bundle == "com.google.Chrome" }
+    guard let w = frame.flatMap({ f in all.first { abs($0.frame.minX - f.minX) + abs($0.frame.minY - f.minY) + abs($0.frame.width - f.width) < 4 } }) ?? all.first else {
+        log.append("no chrome window"); return
+    }
+    let ind = PageIndicator(near: w); ind.set(3, 9)
+    saveView(ind.panel.contentView!, "indicator.png")
+    let cap = FullPageCapture(window: w, browser: b)
+    do {
+        let shot = try await cap.run()
+        log.append("stitched \(shot.image.width)x\(shot.image.height) frames \(shot.frames) truncated \(shot.truncated) inner \(shot.inner)")
+        let rep = NSBitmapImageRep(cgImage: shot.image); rep.size = shot.size
+        savePNG(rep, "page.png")
+        let parts = shotParts(rep)
+        for (i, p) in parts.enumerated() { savePNG(p, "page-\(i + 1).png") }
+        log.append("parts \(parts.count)")
+        EDITOR_BEHIND = true
+        let s = ShotSession { _, _ in }
+        s.showEditor(image: shot.image, size: shot.size, note: pageNote(shot), near: w.cocoaFrame)
+        if let root = s.windows.first?.contentView {
+            root.wantsLayer = true; root.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.82).cgColor
+            saveView(root, "editor.png")
+        }
+        s.windows.forEach { $0.orderOut(nil) }
+        EDITOR_BEHIND = false
+        let img = NSImage(size: rep.size); img.addRepresentation(rep)
+        let (ti, ts) = thumbImage(img)
+        let tv = ThumbView(frame: NSRect(origin: .zero, size: ts), file: d.appendingPathComponent("page.png"), image: ti)
+        if parts.count > 1 { tv.dragFiles = parts.indices.map { d.appendingPathComponent("page-\($0 + 1).png") }; tv.badge = L("shot.thumb.badge", "\(parts.count)") }
+        saveView(tv, "thumb.png"); tv.hovered = true; saveView(tv, "thumb-hover.png")
+    } catch let e as PageError {
+        log.append("error \(e) → \(e.advice(b))")
+    } catch { log.append("error \(error)") }
+}
+
+/// Плашка над окном рисования для снимка страницы
+func pageNote(_ shot: PageShot) -> String {
+    let what = shot.frames == 1 ? L("page.note.single") : shot.inner ? L("page.note.feed") : L("page.note.page")
+    var note = "\(what) · \(shot.image.width) × \(shot.image.height)"
+    if shot.size.height > PART_MAX_PT * 1.05 { note += " · " + L("page.note.parts", "\(Int(ceil(shot.size.height / PART_MAX_PT)))") }
+    note += " · " + (shot.size.height > 900 ? L("page.note.scroll") : L("page.note.enter"))
+    return note
+}

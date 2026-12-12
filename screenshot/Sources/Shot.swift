@@ -72,6 +72,8 @@ let SHOT_COLORS: [(NSColor, String)] = [
 // MARK: кнопки панелей
 
 let SHOT_ACCENT = DSN.lime
+/// текст на лаймовых плашках — тёмный (белый на лайме не читается)
+let SHOT_ON_ACCENT = NSColor(srgbRed: 0.09, green: 0.10, blue: 0.08, alpha: 1)
 let SHOT_PANEL = NSColor(srgbRed: 0.11, green: 0.11, blue: 0.12, alpha: 0.94)
 
 /// Кнопка-значок на тёмной панели: подсветка при наведении, лаймовая — выбранная
@@ -153,6 +155,11 @@ final class ShotView: NSView, NSTextFieldDelegate {
     var textField: NSTextField?
     let tools = shotPanel(), actions = shotPanel()
     var toolButtons: [ShotButton] = [], colorButtons: [ShotButton] = []
+    /// окно рисования готовой картинки (вся страница / окно): без затемнения и рамки выделения, панели — снаружи прокрутки
+    var editor = false
+    /// окно под мышью до нажатия: клик по нему — вся страница (браузер) или всё окно
+    var hoverWin: PickWindow?
+    var hadSel = false
 
     init(frame: NSRect, image: CGImage) {
         self.image = image
@@ -185,7 +192,18 @@ final class ShotView: NSView, NSTextFieldDelegate {
         trackingAreas.forEach(removeTrackingArea)
         addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseMoved, .activeAlways, .inVisibleRect, .cursorUpdate], owner: self))
     }
-    override func mouseMoved(with e: NSEvent) { mouse = convert(e.locationInWindow, from: nil); updateCursor(); needsDisplay = true }
+    override func mouseMoved(with e: NSEvent) {
+        mouse = convert(e.locationInWindow, from: nil); updateCursor()
+        if !editor, sel == nil, let w = window { session?.hover(at: w.convertPoint(toScreen: e.locationInWindow)) }
+        if !editor { needsDisplay = true }
+    }
+    /// рамка окна под мышью в координатах этого вида
+    var hoverRect: NSRect? {
+        guard let h = hoverWin else { return nil }
+        let o = window?.frame.origin ?? .zero
+        let r = h.cocoaFrame.offsetBy(dx: -o.x, dy: -o.y).intersection(bounds)
+        return r.isEmpty ? nil : r
+    }
     override func cursorUpdate(with e: NSEvent) { updateCursor() }
 
     // MARK: раскладка панелей: инструменты — справа от выделения, действия и цвета — под ним (не влезает — с другой стороны)
@@ -200,6 +218,10 @@ final class ShotView: NSView, NSTextFieldDelegate {
             btn.frame = NSRect(x: x, y: pad, width: w, height: b); x += w + 2
         }
         actions.frame.size = NSSize(width: x - 2 + pad, height: b + pad * 2)
+        for btn in toolButtons where btn.tag < ShotTool.allCases.count && btn.action == #selector(pickTool(_:)) {
+            btn.selectedState = tool?.rawValue == btn.tag
+        }
+        if editor { tools.isHidden = false; actions.isHidden = false; return }     // места панелей задаёт окно рисования
         guard let s = sel, s.width > 4, s.height > 4, dragIsIdle else { tools.isHidden = true; actions.isHidden = true; return }
         tools.isHidden = false; actions.isHidden = false
         let g: CGFloat = 8
@@ -215,9 +237,6 @@ final class ShotView: NSView, NSTextFieldDelegate {
         var ax = s.maxX - actions.frame.width
         ax = max(4, min(ax, bounds.maxX - actions.frame.width - 4))
         actions.frame.origin = NSPoint(x: ax, y: ay)
-        for btn in toolButtons where btn.tag < ShotTool.allCases.count && btn.action == #selector(pickTool(_:)) {
-            btn.selectedState = tool?.rawValue == btn.tag
-        }
     }
     var dragIsIdle: Bool { if case .none = drag { return true }; if case .draw = drag { return true }; return false }
 
@@ -225,6 +244,21 @@ final class ShotView: NSView, NSTextFieldDelegate {
     override func draw(_ dirty: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         ctx.interpolationQuality = .high
+        if editor {
+            // длинная картинка: рисуем только видимый кусок
+            let sc = CGFloat(image.width) / bounds.width
+            let d = dirty.intersection(bounds)
+            let crop = CGRect(x: d.minX * sc, y: (bounds.height - d.maxY) * sc, width: d.width * sc, height: d.height * sc).integral
+                .intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            if let part = image.cropping(to: crop) {
+                ctx.draw(part, in: CGRect(x: crop.minX / sc, y: bounds.height - crop.maxY / sc, width: crop.width / sc, height: crop.height / sc))
+            }
+            NSGraphicsContext.saveGraphicsState()
+            for m in marks { m.draw() }
+            current?.draw()
+            NSGraphicsContext.restoreGraphicsState()
+            return
+        }
         ctx.draw(image, in: bounds)
         NSColor.black.withAlphaComponent(0.45).setFill()
         if let s = sel {
@@ -238,6 +272,19 @@ final class ShotView: NSView, NSTextFieldDelegate {
             let border = NSBezierPath(rect: s.insetBy(dx: -0.5, dy: -0.5)); border.lineWidth = 1; border.stroke()
             if dragIsIdle && tool == nil { for h in handles(s) { drawHandle(h) } }
             sizeLabel(s)
+        } else if let h = hoverRect, case .none = drag {
+            // окно под мышью — светлое, в рамке, над ним — что будет по клику
+            let p = NSBezierPath(rect: bounds); p.append(NSBezierPath(rect: h)); p.windingRule = .evenOdd; p.fill()
+            SHOT_ACCENT.setStroke()
+            let border = NSBezierPath(rect: h.insetBy(dx: 1.5, dy: 1.5)); border.lineWidth = 3; border.stroke()
+            let label = hoverWin?.browser != nil ? L("shot.hover.page") : L("shot.hover.window")
+            let a: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 13, weight: .semibold)]
+            let lw = (label as NSString).size(withAttributes: a).width + 16
+            var o = NSPoint(x: h.midX - lw / 2, y: h.maxY + 8)
+            if o.y + 26 > bounds.maxY - 30 { o.y = h.maxY - 36 }
+            o.x = max(bounds.minX + 6, min(o.x, bounds.maxX - lw - 6))
+            accentPill(label, at: o)
+            if session?.active == nil || session?.active === self { hint() }
         } else {
             bounds.fill()
             if session?.active == nil || session?.active === self { hint() }
@@ -271,14 +318,26 @@ final class ShotView: NSView, NSTextFieldDelegate {
         _ = pill(t, at: o)
     }
     func hint() {
+        if let w = window, !(w.frame.contains(NSEvent.mouseLocation) || (session?.windows.count ?? 1) <= 1) { return }
+        let w = window
         let t = L("shot.select.hint")
         let a: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 15, weight: .semibold)]
-        let w = (t as NSString).size(withAttributes: a).width + 16
-        _ = pill(t, at: NSPoint(x: bounds.midX - w / 2, y: bounds.midY - 14), size: 15, bold: true)
+        let tw = (t as NSString).size(withAttributes: a).width + 16
+        let top = (w?.screen.map { $0.visibleFrame.maxY - $0.frame.minY } ?? bounds.maxY - 25) - 44
+        _ = pill(t, at: NSPoint(x: bounds.midX - tw / 2, y: top), size: 15, bold: true)
+    }
+    /// лаймовая плашка над окном под мышью
+    func accentPill(_ text: String, at o: NSPoint) {
+        let a: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 13, weight: .semibold), .foregroundColor: SHOT_ON_ACCENT]
+        let sz = (text as NSString).size(withAttributes: a)
+        let r = NSRect(x: o.x, y: o.y, width: sz.width + 16, height: sz.height + 8)
+        SHOT_ACCENT.setFill(); NSBezierPath(roundedRect: r, xRadius: r.height / 2, yRadius: r.height / 2).fill()
+        (text as NSString).draw(at: NSPoint(x: r.minX + 8, y: r.minY + 4), withAttributes: a)
     }
 
     func updateCursor() {
         guard let m = mouse else { NSCursor.crosshair.set(); return }
+        if editor { if tool == .text { NSCursor.iBeam.set() } else if tool == nil { NSCursor.arrow.set() } else { NSCursor.crosshair.set() }; return }
         if tools.frame.contains(m) && !tools.isHidden || actions.frame.contains(m) && !actions.isHidden { NSCursor.arrow.set(); return }
         if let s = sel, tool == nil {
             if handleIndex(m, s) != nil { NSCursor.crosshair.set(); return }
@@ -297,6 +356,8 @@ final class ShotView: NSView, NSTextFieldDelegate {
         commitText()
         if let a = session?.active, a !== self { return }     // выделение уже на другом мониторе
         session?.active = self
+        hadSel = sel != nil
+        if editor && tool == nil { return }                     // в окне рисования без инструмента — только прокрутка
         if let s = sel, let t = tool, s.contains(p) {
             if t == .text { startText(at: p); return }
             current = Mark(tool: t, color: color, points: t == .pen || t == .marker ? [p] : [p, p])
@@ -306,7 +367,7 @@ final class ShotView: NSView, NSTextFieldDelegate {
         } else if let s = sel, tool == nil, s.contains(p) {
             drag = .move(p, s); NSCursor.closedHand.set()
         } else if sel == nil || marks.isEmpty {
-            drag = .create(p); sel = NSRect(origin: p, size: .zero); marks = []
+            drag = .create(p); sel = nil; marks = []          // выделение появится, когда мышь сдвинется дальше 4 pt
         } else { return }               // есть рисунки — случайный щелчок мимо не сбрасывает работу
         layoutPanels(); needsDisplay = true
     }
@@ -316,6 +377,7 @@ final class ShotView: NSView, NSTextFieldDelegate {
         mouse = q
         switch drag {
         case .create(let o):
+            if sel == nil && hypot(q.x - o.x, q.y - o.y) <= 4 { break }        // ещё не тянут — может быть клик по окну
             sel = NSRect(x: min(o.x, q.x), y: min(o.y, q.y), width: abs(q.x - o.x), height: abs(q.y - o.y))
         case .move(let o, let s):
             var r = s.offsetBy(dx: q.x - o.x, dy: q.y - o.y)
@@ -329,6 +391,7 @@ final class ShotView: NSView, NSTextFieldDelegate {
             if [0, 1, 2].contains(h) { y0 = q.y }; if [4, 5, 6].contains(h) { y1 = q.y }
             sel = NSRect(x: min(x0, x1), y: min(y0, y1), width: abs(x1 - x0), height: abs(y1 - y0))
         case .draw:
+            if editor { autoscroll(with: e) }
             guard var c = current else { break }
             if c.tool == .pen || c.tool == .marker { c.points.append(p) } else { c.points[1] = p }
             current = c
@@ -341,6 +404,11 @@ final class ShotView: NSView, NSTextFieldDelegate {
             let moved = c.points.count > 1 && hypot(c.points.last!.x - c.points[0].x, c.points.last!.y - c.points[0].y) > 2
             if moved || c.tool == .pen { marks.append(c) }
             current = nil
+        }
+        if case .create = drag, sel == nil {
+            // простой клик без выделения раньше — снимок окна под мышью
+            drag = .none; session?.active = nil
+            if !hadSel, let w = window, let pw = session?.windowAt(w.convertPoint(toScreen: e.locationInWindow)) { session?.pick(pw); return }
         }
         if case .create = drag, let s = sel, s.width < 4 || s.height < 4 { sel = nil; session?.active = nil }
         drag = .none
@@ -424,6 +492,21 @@ final class ShotSession {
     weak var active: ShotView?
     var previous: NSRunningApplication?
     let onFinish: (NSBitmapImageRep?, Bool) -> Void
+    /// окна на экране в момент снимка (сверху вниз) и что делать по клику на окно
+    var pickables: [PickWindow] = []
+    var onPick: ((PickWindow) -> Void)?
+
+    func windowAt(_ p: NSPoint) -> PickWindow? { pickables.first { $0.cocoaFrame.contains(p) } }
+    func hover(at p: NSPoint) {
+        let h = windowAt(p)
+        for w in windows { if let v = w.contentView as? ShotView, v.hoverWin?.id != h?.id { v.hoverWin = h; v.needsDisplay = true } }
+    }
+    func pick(_ w: PickWindow) {
+        for win in windows { win.orderOut(nil) }
+        windows = []
+        previous?.activate()
+        onPick?(w)
+    }
 
     init(onFinish: @escaping (NSBitmapImageRep?, Bool) -> Void) { self.onFinish = onFinish }
 
@@ -448,6 +531,7 @@ final class ShotSession {
         key?.makeKeyAndOrderFront(nil)
         key?.makeFirstResponder(key?.contentView)
         NSCursor.crosshair.set()
+        hover(at: m)
     }
 
     func finish(_ v: ShotView?, saveAs: Bool) {
@@ -464,6 +548,10 @@ final class ShotSession {
 final class ThumbView: NSView, NSDraggingSource {
     let file: URL
     let image: NSImage
+    /// что отдаём при перетаскивании: части длинного снимка или сам файл
+    var dragFiles: [URL] = []
+    /// плашка на миниатюре длинного снимка
+    var badge: String?
     var onGone: (Bool) -> Void = { _ in }
     var hovered = false { didSet { closeBtn.isHidden = !hovered; onHover(hovered); needsDisplay = true } }
     var onHover: (Bool) -> Void = { _ in }
@@ -504,10 +592,17 @@ final class ThumbView: NSView, NSDraggingSource {
         if hovered {
             NSColor.black.withAlphaComponent(0.55).setFill()
             NSRect(x: 0, y: 0, width: bounds.width, height: 26).fill()
-            let t = L("shot.thumb.drag")
+            let t = dragFiles.count > 1 ? L("shot.thumb.drag.n", "\(dragFiles.count)") : L("shot.thumb.drag")
             let a: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: NSColor.white]
             let sz = (t as NSString).size(withAttributes: a)
             (t as NSString).draw(at: NSPoint(x: (bounds.width - sz.width) / 2, y: (26 - sz.height) / 2), withAttributes: a)
+        }
+        if let b = badge, !hovered {
+            let a: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11.5, weight: .semibold), .foregroundColor: SHOT_ON_ACCENT]
+            let sz = (b as NSString).size(withAttributes: a)
+            let r = NSRect(x: 8, y: 8, width: sz.width + 14, height: sz.height + 6)
+            SHOT_ACCENT.setFill(); NSBezierPath(roundedRect: r, xRadius: r.height / 2, yRadius: r.height / 2).fill()
+            (b as NSString).draw(at: NSPoint(x: r.minX + 7, y: r.minY + 3), withAttributes: a)
         }
         NSGraphicsContext.restoreGraphicsState()
         NSColor.white.withAlphaComponent(0.85).setStroke()
@@ -518,9 +613,13 @@ final class ThumbView: NSView, NSDraggingSource {
     override func mouseDragged(with e: NSEvent) {
         guard let d = downAt, hypot(e.locationInWindow.x - d.x, e.locationInWindow.y - d.y) > 3 else { return }
         downAt = nil
-        let item = NSDraggingItem(pasteboardWriter: file as NSURL)
-        item.setDraggingFrame(bounds, contents: image)
-        beginDraggingSession(with: [item], event: e, source: self)
+        let files = dragFiles.isEmpty ? [file] : dragFiles
+        let items = files.enumerated().map { i, f -> NSDraggingItem in
+            let item = NSDraggingItem(pasteboardWriter: f as NSURL)
+            item.setDraggingFrame(bounds.offsetBy(dx: CGFloat(i) * 4, dy: CGFloat(-i) * 4), contents: image)
+            return item
+        }
+        beginDraggingSession(with: items, event: e, source: self)
     }
     override func mouseUp(with e: NSEvent) {
         guard downAt != nil else { return }
@@ -609,4 +708,20 @@ func shotDemo(_ dir: String) {
         save(t, "6-thumb.png")
         t.hovered = true; save(t, "7-thumb-hover.png")
     }
+}
+
+/// Картинка и размер миниатюры: длинный снимок — его верх в рамке 240×170, а не узкая полоска
+func thumbImage(_ img: NSImage) -> (NSImage, NSSize) {
+    let maxW: CGFloat = 240, maxH: CGFloat = 170
+    if img.size.height > img.size.width * 1.6, let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+        let k = maxW / img.size.width
+        let hPt = min(img.size.height, maxH / k)
+        let px = CGFloat(cg.height) / img.size.height
+        if let top = cg.cropping(to: CGRect(x: 0, y: 0, width: CGFloat(cg.width), height: hPt * px)) {
+            let size = NSSize(width: maxW, height: (hPt * k).rounded())
+            return (NSImage(cgImage: top, size: size), size)
+        }
+    }
+    let k = min(maxW / img.size.width, maxH / img.size.height, 1)
+    return (img, NSSize(width: max(90, (img.size.width * k).rounded()), height: max(60, (img.size.height * k).rounded())))
 }
